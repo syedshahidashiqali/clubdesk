@@ -36,7 +36,6 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { clubs, demoEmails, type ClubId, type DemoEmail } from "@/lib/demo-inbox";
-import { createClient } from "@/lib/supabse/client";
 
 type Section = "Overview" | "Inbox" | "Members" | "Teams & schedule" | "Volunteers" | "Membership fees" | "Settings";
 type InboxFilter = "All messages" | "Needs review" | "Urgent" | "Approved";
@@ -291,11 +290,7 @@ export default function ClubdeskApp({ mode = "demo", workspaceClubs }: { mode?: 
       showMessage("The local demo has no signed-in account.");
       return;
     }
-    const { error } = await createClient().auth.signOut();
-    if (error) {
-      showMessage("Could not sign out. Please try again.");
-      return;
-    }
+    await fetch("/api/auth/logout", { method: "POST" });
     router.replace("/auth/login");
   }
 

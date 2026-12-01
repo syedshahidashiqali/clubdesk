@@ -3,7 +3,8 @@ import { cookies } from "next/headers";
 import { NextResponse, type NextRequest } from "next/server";
 import { createGoogleOAuthClient, GMAIL_READONLY_SCOPE } from "@/lib/server/gmail";
 import { createOAuthState } from "@/lib/server/oauth-state";
-import { getAuthenticatedContext, getClubRole, UUID_PATTERN } from "@/lib/server/security";
+import { Types } from "mongoose";
+import { getAuthenticatedContext, getClubRole } from "@/lib/server/security";
 
 export async function GET(request: NextRequest) {
   const context = await getAuthenticatedContext();
@@ -11,11 +12,11 @@ export async function GET(request: NextRequest) {
 
   const clubId = request.nextUrl.searchParams.get("clubId") ?? "";
   const labelName = request.nextUrl.searchParams.get("label")?.trim() ?? "";
-  if (!UUID_PATTERN.test(clubId) || !labelName || labelName.length > 100 || /[\u0000-\u001f]/.test(labelName)) {
+  if (!Types.ObjectId.isValid(clubId) || !labelName || labelName.length > 100 || /[\u0000-\u001f]/.test(labelName)) {
     return NextResponse.json({ error: "Choose a valid Gmail label and club." }, { status: 400 });
   }
 
-  const role = await getClubRole(context.supabase, context.user.id, clubId);
+  const role = await getClubRole(context.user.id, clubId);
   if (role !== "admin") {
     return NextResponse.json({ error: "A club admin is required to connect a mailbox." }, { status: 403 });
   }

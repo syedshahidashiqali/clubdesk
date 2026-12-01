@@ -4,6 +4,8 @@ import { createGoogleOAuthClient } from "@/lib/server/gmail";
 import { encryptSecret } from "@/lib/server/encryption";
 import { readOAuthState } from "@/lib/server/oauth-state";
 import { getAuthenticatedContext, getClubRole } from "@/lib/server/security";
+import { connectMongo } from "@/lib/server/mongodb";
+import { ClubdeskAuditEvent, ClubdeskMailbox } from "@/lib/server/models";
 
 function returnToApp(request: NextRequest, result: "connected" | "failed") {
   const url = new URL(`/auth/mailbox/${result}`, request.url);
@@ -27,7 +29,7 @@ export async function GET(request: NextRequest) {
   if (!oauthState || !context || context.user.id !== oauthState.userId) {
     return returnToApp(request, "failed");
   }
-  const role = await getClubRole(context.supabase, context.user.id, oauthState.clubId);
+  const role = await getClubRole(context.user.id, oauthState.clubId);
   if (role !== "admin") return returnToApp(request, "failed");
 
   try {
@@ -48,27 +50,21 @@ export async function GET(request: NextRequest) {
       throw new Error("The mailbox account or requested Gmail label could not be verified.");
     }
 
-    const { error } = await context.supabase.from("mailboxes").upsert(
+    await connectMongo();
+    await ClubdeskMailbox.updateOne(
+      { clubId: oauthState.clubId },
       {
-        club_id: oauthState.clubId,
-        provider: "google",
-        account_email: profile.emailAddress,
-        gmail_label_id: matchingLabel.id,
-        refresh_token_ciphertext: encryptSecret(tokens.refresh_token),
-        connected_by: context.user.id,
+        $set: {
+          provider: "google",
+          accountEmail: profile.emailAddress,
+          gmailLabelId: matchingLabel.id,
+          refreshTokenCiphertext: encryptSecret(tokens.refresh_token),
+          connectedBy: context.user.id,
+        },
       },
-      { onConflict: "club_id" },
+      { upsert: true },
     );
-    if (error) {
-      console.error("Could not save Gmail connection:", error.message);
-      throw new Error("Could not save mailbox connection.");
-    }
-
-    await context.supabase.from("audit_events").insert({
-      club_id: oauthState.clubId,
-      actor_id: context.user.id,
-      action: "mailbox_connected",
-    });
+    await ClubdeskAuditEvent.create({ clubId: oauthState.clubId, actorId: context.user.id, action: "mailbox_connected" });
     return returnToApp(request, "connected");
   } catch (error) {
     console.error("Gmail OAuth callback failed:", error instanceof Error ? error.message : "Unknown OAuth error");

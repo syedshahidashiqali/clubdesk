@@ -1,6 +1,9 @@
 import { decryptSecret } from "@/lib/server/encryption";
 import type { EmailAnalysis } from "@/lib/server/ai";
-import { getAuthenticatedContext, getClubRole, jsonError, UUID_PATTERN } from "@/lib/server/security";
+import { Types } from "mongoose";
+import { getAuthenticatedContext, getClubRole, jsonError } from "@/lib/server/security";
+import { connectMongo } from "@/lib/server/mongodb";
+import { ClubdeskEmailDraft, ClubdeskEmailMessage } from "@/lib/server/models";
 
 function dateParts(value: string) {
   const date = new Date(value);
@@ -24,41 +27,24 @@ export async function GET(request: Request) {
     const context = await getAuthenticatedContext();
     if (!context) return jsonError("Sign in to view this inbox.", 401);
 
-    if (!UUID_PATTERN.test(clubId)) return jsonError("A valid club is required.", 400);
-    if (!(await getClubRole(context.supabase, context.user.id, clubId))) {
+    if (!Types.ObjectId.isValid(clubId)) return jsonError("A valid club is required.", 400);
+    if (!(await getClubRole(context.user.id, clubId))) {
       return jsonError("You do not have access to this club.", 403);
     }
-
-    const { data: messages, error } = await context.supabase
-      .from("email_messages")
-      .select("id, club_id, sender_name, sender_email, subject, received_at, snippet, body_ciphertext, analysis, is_read, is_restricted")
-      .eq("club_id", clubId)
-      .order("received_at", { ascending: false })
-      .limit(100);
-    if (error) {
-      console.error("Could not load club inbox:", error.message);
-      return jsonError("Unable to load the club inbox.", 500);
-    }
-
-    const emailIds = (messages ?? []).map((message) => message.id);
-    const { data: drafts, error: draftError } = emailIds.length
-      ? await context.supabase.from("email_drafts").select("email_id, body, status").in("email_id", emailIds)
-      : { data: [], error: null };
-    if (draftError) {
-      console.error("Could not load email drafts:", draftError.message);
-      return jsonError("Unable to load inbox drafts.", 500);
-    }
-    const draftMap = new Map((drafts ?? []).map((draft) => [draft.email_id, draft]));
-
-    const emails = (messages ?? []).map((message) => {
-      const { date, time } = dateParts(message.received_at);
+    await connectMongo();
+    const messages = await ClubdeskEmailMessage.find({ clubId }).sort({ receivedAt: -1 }).limit(100).lean();
+    const emailIds = messages.map((message) => message._id);
+    const drafts = await ClubdeskEmailDraft.find({ emailId: { $in: emailIds } }).lean();
+    const draftMap = new Map(drafts.map((draft) => [String(draft.emailId), draft]));
+    const emails = messages.map((message) => {
+      const { date, time } = dateParts(message.receivedAt.toISOString());
       const analysis = message.analysis as EmailAnalysis | null;
-      const draft = draftMap.get(message.id);
+      const draft = draftMap.get(String(message._id));
       return {
-        id: message.id,
-        clubId: message.club_id,
-        from: message.sender_name || message.sender_email,
-        email: message.sender_email,
+        id: String(message._id),
+        clubId: String(message.clubId),
+        from: message.senderName || message.senderEmail,
+        email: message.senderEmail,
         subject: message.subject,
         date,
         time,
@@ -66,11 +52,11 @@ export async function GET(request: Request) {
         urgency: analysis?.urgency ?? "Normal",
         summary: analysis?.summary ?? "This message has not been processed yet.",
         details: analysis?.details ?? [],
-        body: decryptSecret(message.body_ciphertext),
+        body: decryptSecret(message.bodyCiphertext),
         reply: draft?.body ?? analysis?.reply ?? "",
-        unread: !message.is_read,
+        unread: !message.isRead,
         approved: draft?.status === "approved",
-        privacy: message.is_restricted
+        privacy: message.isRestricted
           ? "Restricted message. Only authorized club administrators can access it."
           : undefined,
       };

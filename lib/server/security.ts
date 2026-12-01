@@ -1,38 +1,36 @@
 import "server-only";
 
-import { createClient } from "@/lib/supabse/server";
-
-export type AppClient = Awaited<ReturnType<typeof createClient>>;
-export type AppUser = NonNullable<Awaited<ReturnType<AppClient["auth"]["getUser"]>>["data"]["user"]>;
+import { Types } from "mongoose";
+import { readSession } from "@/lib/server/auth-session";
+import { connectMongo } from "@/lib/server/mongodb";
+import { ClubdeskMembership, ClubdeskUser } from "@/lib/server/models";
 
 export async function getAuthenticatedContext() {
-  const supabase = await createClient();
-  const { data, error } = await supabase.auth.getUser();
-  if (error) {
-    console.error("Supabase user verification failed:", error.message);
-    throw new Error("Unable to verify your sign-in.");
-  }
-  if (!data.user) return null;
-  return { supabase, user: data.user };
+  const session = await readSession();
+  if (!session?.userId || !Types.ObjectId.isValid(session.userId)) return null;
+  await connectMongo();
+  const user = await ClubdeskUser.findById(session.userId).lean();
+  if (!user) return null;
+  return { user: { id: String(user._id), email: user.email, name: user.name } };
 }
 
 export async function getClubRole(
-  supabase: AppClient,
   userId: string,
   clubId: string,
 ): Promise<"admin" | "volunteer" | null> {
-  const { data, error } = await supabase
-    .from("memberships")
-    .select("role")
-    .eq("user_id", userId)
-    .eq("club_id", clubId)
-    .maybeSingle();
-
-  if (error) {
-    console.error("Club membership lookup failed:", error.message);
-    throw new Error("Unable to verify club access.");
+  if (!Types.ObjectId.isValid(userId) || !Types.ObjectId.isValid(clubId)) return null;
+  await connectMongo();
+  const membership = await ClubdeskMembership.findOne({ userId, clubId }).lean();
+  if (!membership) {
+    const alternate = await ClubdeskMembership.collection.findOne({
+      userId: new Types.ObjectId(userId),
+      clubId: new Types.ObjectId(clubId),
+    });
+    if (alternate?.role === "admin" || alternate?.role === "volunteer") {
+      return alternate.role;
+    }
   }
-  return data?.role === "admin" || data?.role === "volunteer" ? data.role : null;
+  return membership?.role === "admin" || membership?.role === "volunteer" ? membership.role : null;
 }
 
 export function isSameOrigin(request: Request) {

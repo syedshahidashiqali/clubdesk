@@ -1,5 +1,4 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { updateSession } from "@/lib/supabse/proxy";
 
 export async function proxy(request: NextRequest) {
   const demoMode =
@@ -8,7 +7,6 @@ export async function proxy(request: NextRequest) {
   if (demoMode) {
     return NextResponse.next({ request });
   }
-  return updateSession(request);
 }
 
 export const config = {

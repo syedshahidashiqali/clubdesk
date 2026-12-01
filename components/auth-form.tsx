@@ -2,7 +2,6 @@
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabse/client";
 
 export default function AuthForm() {
   const router = useRouter();
@@ -16,10 +15,14 @@ export default function AuthForm() {
     setBusy(true);
     setError("");
 
-    const supabase = createClient();
-    const { error: authError } = await supabase.auth.signInWithPassword({ email, password });
-    if (authError) {
-      setError("Sign-in failed. Check your credentials or contact your club administrator.");
+    const response = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    const result = await response.json() as { error?: string };
+    if (!response.ok) {
+      setError(result.error ?? "Sign-in failed.");
       setBusy(false);
       return;
     }
