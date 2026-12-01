@@ -1,5 +1,7 @@
 import AuthForm from "@/components/auth-form";
 
+export const instant = false;
+
 export default function LoginPage() {
   return (
     <main className="auth-page">

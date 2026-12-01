@@ -4,6 +4,8 @@ import ClubdeskApp from "@/components/clubdesk-app";
 import { createClient } from "@/lib/supabse/server";
 import type { ClubWorkspace } from "@/components/clubdesk-app";
 
+export const instant = false;
+
 export default function Home() {
   const demoMode =
     process.env.CLUBDESK_DEMO_MODE === "true" ||
