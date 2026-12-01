@@ -2,7 +2,7 @@ export type ClubId = "zwaluwen" | "rietveld";
 
 export type DemoEmail = {
   id: string;
-  clubId: ClubId;
+  clubId: string;
   from: string;
   email: string;
   subject: string;
@@ -17,6 +17,7 @@ export type DemoEmail = {
   unread?: boolean;
   privacy?: string;
   warning?: string;
+  approved?: boolean;
 };
 
 export const clubs: Record<ClubId, { name: string; shortName: string; initials: string; color: string }> = {

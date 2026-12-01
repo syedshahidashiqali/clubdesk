@@ -34,7 +34,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { clubs, demoEmails, type ClubId, type DemoEmail } from "@/lib/demo-inbox";
+import { createClient } from "@/lib/supabse/client";
 
 type Section = "Overview" | "Inbox" | "Members" | "Teams & schedule" | "Volunteers" | "Membership fees" | "Settings";
 type InboxFilter = "All messages" | "Needs review" | "Urgent" | "Approved";
@@ -49,6 +51,30 @@ const navigation: { name: Section; icon: LucideIcon; count?: string }[] = [
 ];
 
 const filterOptions: InboxFilter[] = ["All messages", "Needs review", "Urgent", "Approved"];
+
+export type ClubWorkspace = {
+  id: string;
+  name: string;
+  shortName: string;
+  initials: string;
+  color: string;
+};
+
+const demoWorkspaces: ClubWorkspace[] = (Object.entries(clubs) as [ClubId, (typeof clubs)[ClubId]][]).map(([id, club]) => ({
+  id,
+  name: club.name,
+  shortName: club.shortName,
+  initials: club.initials,
+  color: club.color,
+}));
+
+async function fetchClubInbox(clubId: string, signal?: AbortSignal): Promise<DemoEmail[]> {
+  const response = await fetch(`/api/inbox?clubId=${encodeURIComponent(clubId)}`, { signal });
+  const result = await response.json() as { emails?: DemoEmail[]; error?: string };
+  if (!response.ok) throw new Error(result.error ?? "Could not load inbox.");
+  if (!Array.isArray(result.emails)) throw new Error("Inbox response was invalid.");
+  return result.emails;
+}
 
 function initials(name: string) {
   return name
@@ -69,14 +95,20 @@ function formatTime(date: string, time: string) {
   return `${date} · ${time}`;
 }
 
-export default function ClubdeskApp() {
-  const [clubId, setClubId] = useState<ClubId>("zwaluwen");
+export default function ClubdeskApp({ mode = "demo", workspaceClubs }: { mode?: "demo" | "live"; workspaceClubs?: ClubWorkspace[] }) {
+  const router = useRouter();
+  const availableClubs = useMemo(() => mode === "demo" ? demoWorkspaces : workspaceClubs ?? [], [mode, workspaceClubs]);
+  const initialClubId = availableClubs[0]?.id ?? "zwaluwen";
+  const [clubId, setClubId] = useState(initialClubId);
   const [section, setSection] = useState<Section>("Inbox");
   const [activeFilter, setActiveFilter] = useState<InboxFilter>("All messages");
   const [selectedId, setSelectedId] = useState("email-3");
   const [query, setQuery] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [readyIds, setReadyIds] = useState<string[]>([]);
+  const [emails, setEmails] = useState<DemoEmail[]>(() => mode === "demo" ? demoEmails.filter((email) => email.clubId === initialClubId) : []);
+  const [loadingInbox, setLoadingInbox] = useState(mode === "live");
+  const [inboxError, setInboxError] = useState("");
   const [toast, setToast] = useState("");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [showClubMenu, setShowClubMenu] = useState(false);
@@ -93,7 +125,26 @@ export default function ClubdeskApp() {
     return () => window.removeEventListener("keydown", handleSearchShortcut);
   }, []);
 
-  const emails = useMemo(() => demoEmails.filter((email) => email.clubId === clubId), [clubId]);
+  useEffect(() => {
+    if (mode === "demo") return;
+    const controller = new AbortController();
+    fetchClubInbox(clubId, controller.signal)
+      .then((loadedEmails) => {
+        setEmails(loadedEmails);
+        setDrafts(Object.fromEntries(loadedEmails.filter((email) => email.reply).map((email) => [email.id, email.reply])));
+        setReadyIds(loadedEmails.filter((email) => email.approved).map((email) => email.id));
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setInboxError(error instanceof Error ? error.message : "Could not load inbox.");
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingInbox(false);
+      });
+    return () => controller.abort();
+  }, [clubId, mode]);
+
   const visibleEmails = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return emails.filter((email) => {
@@ -114,7 +165,7 @@ export default function ClubdeskApp() {
   }, [activeFilter, emails, query, readyIds]);
 
   const selectedEmail = visibleEmails.find((email) => email.id === selectedId) ?? visibleEmails[0];
-  const currentClub = clubs[clubId];
+  const currentClub = availableClubs.find((club) => club.id === clubId) ?? availableClubs[0] ?? demoWorkspaces[0];
   const unreadCount = emails.filter((email) => email.unread && !readyIds.includes(email.id)).length;
   const urgentCount = emails.filter((email) => email.urgency === "High").length;
   const readyCount = emails.filter((email) => readyIds.includes(email.id)).length;
@@ -127,23 +178,60 @@ export default function ClubdeskApp() {
     window.setTimeout(() => setToast(""), 3200);
   }
 
-  function selectClub(nextClub: ClubId) {
+  function selectClub(nextClub: string) {
     setClubId(nextClub);
-    setSelectedId(demoEmails.find((email) => email.clubId === nextClub)?.id ?? "");
+    const firstEmail = mode === "demo" ? demoEmails.find((email) => email.clubId === nextClub) : undefined;
+    setEmails(firstEmail ? demoEmails.filter((email) => email.clubId === nextClub) : []);
+    setLoadingInbox(mode === "live");
+    setSelectedId(firstEmail?.id ?? "");
     setActiveFilter("All messages");
     setQuery("");
+    setInboxError("");
+    setReadyIds([]);
     setShowClubMenu(false);
     setSection("Inbox");
     setMobileNavOpen(false);
   }
 
-  function markReady(email: DemoEmail) {
+  async function markReady(email: DemoEmail) {
     if (!selectedDraft.trim()) {
       showMessage("Add a reply before marking this email ready.");
       return;
     }
+    if (mode === "live") {
+      try {
+        const response = await fetch("/api/inbox/drafts", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ emailId: email.id, body: selectedDraft, status: "approved" }),
+        });
+        const result = await response.json() as { error?: string };
+        if (!response.ok) throw new Error(result.error ?? "Unable to approve this reply.");
+      } catch (error) {
+        showMessage(error instanceof Error ? error.message : "Unable to approve this reply.");
+        return;
+      }
+    }
     setReadyIds((current) => (current.includes(email.id) ? current : [...current, email.id]));
     showMessage("Reply approved and saved. Nothing was sent.");
+  }
+
+  async function saveDraft(email: DemoEmail) {
+    if (mode === "live") {
+      try {
+        const response = await fetch("/api/inbox/drafts", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ emailId: email.id, body: drafts[email.id] ?? email.reply, status: "draft" }),
+        });
+        const result = await response.json() as { error?: string };
+        if (!response.ok) throw new Error(result.error ?? "Unable to save this reply.");
+      } catch (error) {
+        showMessage(error instanceof Error ? error.message : "Unable to save this reply.");
+        return;
+      }
+    }
+    showMessage("Reply saved as a draft.");
   }
 
   function updateDraft(emailId: string, value: string) {
@@ -154,6 +242,61 @@ export default function ClubdeskApp() {
   function navTo(nextSection: Section) {
     setSection(nextSection);
     setMobileNavOpen(false);
+  }
+
+  async function syncInbox() {
+    if (mode === "demo") {
+      showMessage("Demo inbox is up to date. No mailbox is connected.");
+      return;
+    }
+    setLoadingInbox(true);
+    setInboxError("");
+    try {
+      const response = await fetch("/api/inbox/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clubId }),
+      });
+      const result = await response.json() as { error?: string; synced?: number; analyzed?: number; analysisFailures?: number; aiEnabled?: boolean };
+      if (!response.ok) throw new Error(result.error ?? "Mailbox sync failed.");
+      const loadedEmails = await fetchClubInbox(clubId);
+      setEmails(loadedEmails);
+      setDrafts(Object.fromEntries(loadedEmails.filter((email) => email.reply).map((email) => [email.id, email.reply])));
+      setReadyIds(loadedEmails.filter((email) => email.approved).map((email) => email.id));
+      showMessage(`${result.synced ?? 0} messages synced; ${result.analyzed ?? 0} triaged${result.aiEnabled ? "" : ". AI is not enabled"}.`);
+      if ((result.analysisFailures ?? 0) > 0) {
+        setInboxError(`${result.analysisFailures} messages could not be analyzed. Sync again after checking the AI provider configuration.`);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Mailbox sync failed.";
+      setInboxError(message);
+      showMessage(message);
+    } finally {
+      setLoadingInbox(false);
+    }
+  }
+
+  function connectMailbox() {
+    if (mode === "demo") {
+      showMessage("Mailbox OAuth is available in the configured production workspace.");
+      return;
+    }
+    const label = window.prompt("Enter the exact Gmail label to sync for this club:");
+    if (!label?.trim()) return;
+    window.open(`/api/mailbox/google/connect?clubId=${encodeURIComponent(clubId)}&label=${encodeURIComponent(label.trim())}`, "_self");
+  }
+
+  async function signOut() {
+    if (mode === "demo") {
+      showMessage("The local demo has no signed-in account.");
+      return;
+    }
+    const { error } = await createClient().auth.signOut();
+    if (error) {
+      showMessage("Could not sign out. Please try again.");
+      return;
+    }
+    router.replace("/auth/login");
   }
 
   return (
@@ -177,14 +320,14 @@ export default function ClubdeskApp() {
           </button>
           {showClubMenu && (
             <div className="club-menu">
-              {(Object.keys(clubs) as ClubId[]).map((id) => (
-                <button key={id} onClick={() => selectClub(id)} className={id === clubId ? "club-option selected" : "club-option"}>
-                  <span className={`club-avatar small ${clubs[id].color}`}>{clubs[id].initials}</span>
-                  <span>{clubs[id].name}</span>
-                  {id === clubId && <Check size={15} />}
+              {availableClubs.map((club) => (
+                <button key={club.id} onClick={() => selectClub(club.id)} className={club.id === clubId ? "club-option selected" : "club-option"}>
+                  <span className={`club-avatar small ${club.color}`}>{club.initials}</span>
+                  <span>{club.name}</span>
+                  {club.id === clubId && <Check size={15} />}
                 </button>
               ))}
-              <div className="club-menu-note"><Shield size={13} /> Demo club switcher · separate sample inboxes</div>
+              <div className="club-menu-note"><Shield size={13} />{mode === "demo" ? "Sample inboxes · demo only" : "Only clubs assigned to your account"}</div>
             </div>
           )}
         </div>
@@ -212,7 +355,7 @@ export default function ClubdeskApp() {
           <div className="profile">
             <div className="profile-avatar">JD</div>
             <div className="profile-copy"><strong>Jamie de Vries</strong><span>Club volunteer</span></div>
-            <button className="icon-button profile-more" aria-label="Profile options" onClick={() => showMessage("Signed in as a local demo volunteer.")}><MoreHorizontal size={19} /></button>
+            <button className="icon-button profile-more" aria-label={mode === "demo" ? "Profile options" : "Sign out"} onClick={signOut}><MoreHorizontal size={19} /></button>
           </div>
         </div>
       </aside>
@@ -222,7 +365,7 @@ export default function ClubdeskApp() {
           <button className="icon-button mobile-menu" aria-label="Open menu" onClick={() => setMobileNavOpen(true)}><Menu size={20} /></button>
           <div className="breadcrumbs"><span>{currentClub.shortName}</span><ChevronRight size={14} /><strong>{section}</strong></div>
           <div className="topbar-actions">
-            <div className="demo-pill"><span /> DEMO WORKSPACE</div>
+            <div className="demo-pill"><span /> {mode === "demo" ? "DEMO WORKSPACE" : "SECURE WORKSPACE"}</div>
             <button className="icon-button top-search" aria-label="Search" onClick={() => document.getElementById("inbox-search")?.focus()}><Search size={18} /></button>
             <button className="icon-button notification-button" aria-label="Notifications" onClick={() => showMessage("You’re all caught up.")}><Bell size={18} /><i /></button>
             <div className="topbar-avatar">JD</div>
@@ -232,10 +375,13 @@ export default function ClubdeskApp() {
         {section === "Inbox" ? (
           <InboxPage
             club={currentClub.name}
+            mode={mode}
             emails={visibleEmails}
             allCount={emails.length}
             urgentCount={urgentCount}
             readyCount={readyCount}
+            loadingInbox={loadingInbox}
+            inboxError={inboxError}
             activeFilter={activeFilter}
             setActiveFilter={setActiveFilter}
             query={query}
@@ -246,7 +392,9 @@ export default function ClubdeskApp() {
             updateDraft={updateDraft}
             onMarkReady={markReady}
             readyIds={readyIds}
-            onRefresh={() => showMessage("Demo inbox is up to date. No mailbox is connected.")}
+            onRefresh={syncInbox}
+            onConnectMailbox={connectMailbox}
+            onSaveDraft={saveDraft}
             onToast={showMessage}
           />
         ) : section === "Overview" ? (
@@ -262,10 +410,13 @@ export default function ClubdeskApp() {
 
 function InboxPage({
   club,
+  mode,
   emails,
   allCount,
   urgentCount,
   readyCount,
+  loadingInbox,
+  inboxError,
   activeFilter,
   setActiveFilter,
   query,
@@ -277,13 +428,18 @@ function InboxPage({
   onMarkReady,
   readyIds,
   onRefresh,
+  onConnectMailbox,
+  onSaveDraft,
   onToast,
 }: {
   club: string;
+  mode: "demo" | "live";
   emails: DemoEmail[];
   allCount: number;
   urgentCount: number;
   readyCount: number;
+  loadingInbox: boolean;
+  inboxError: string;
   activeFilter: InboxFilter;
   setActiveFilter: (filter: InboxFilter) => void;
   query: string;
@@ -295,6 +451,8 @@ function InboxPage({
   onMarkReady: (email: DemoEmail) => void;
   readyIds: string[];
   onRefresh: () => void;
+  onConnectMailbox: () => void;
+  onSaveDraft: (email: DemoEmail) => void;
   onToast: (message: string) => void;
 }) {
   const needsReview = allCount - readyCount;
@@ -308,15 +466,16 @@ function InboxPage({
           <p>Every conversation, thoughtfully sorted for your club.</p>
         </div>
         <div className="heading-actions">
-          <button className="button button-secondary" onClick={onRefresh}><ArrowDown size={16} /> Sync inbox</button>
-          <button className="button button-primary" onClick={() => onToast("Mailbox connection isn’t configured in this demo.")}><Plus size={16} /> Connect mailbox</button>
+          <button className="button button-secondary" onClick={onRefresh} disabled={loadingInbox}><ArrowDown size={16} />{loadingInbox ? "Syncing..." : "Sync inbox"}</button>
+          <button className="button button-primary" onClick={onConnectMailbox}><Plus size={16} /> Connect mailbox</button>
         </div>
       </div>
 
+      {inboxError && <div className="inbox-error" role="alert"><ShieldAlert size={16} /><span>{inboxError}</span></div>}
       <div className="privacy-banner">
         <div className="privacy-icon"><Shield size={16} /></div>
         <div><strong>Your club’s inbox stays yours.</strong><span>Only {club} volunteers should access these messages. AI drafts are never sent automatically.</span></div>
-        <span className="demo-label">SAMPLE DATA</span>
+        {mode === "demo" && <span className="demo-label">SAMPLE DATA</span>}
       </div>
 
       <div className="stat-row">
@@ -375,7 +534,7 @@ function InboxPage({
                 </div>
               </button>
             )) : (
-              <div className="empty-list"><Search size={22} /><strong>No messages found</strong><span>Try another search or filter.</span></div>
+              <div className="empty-list">{loadingInbox ? <Clock3 size={22} /> : <Search size={22} />}<strong>{loadingInbox ? "Loading inbox..." : mode === "live" ? "No messages in this inbox" : "No messages found"}</strong><span>{loadingInbox ? "Fetching your club messages." : "Try another search or filter."}</span></div>
             )}
             <div className="list-footer">Showing {emails.length} of {allCount} messages</div>
           </div>
@@ -386,6 +545,8 @@ function InboxPage({
               onDraftChange={(value) => updateDraft(selectedEmail.id, value)}
               isReady={readyIds.includes(selectedEmail.id)}
               onMarkReady={() => onMarkReady(selectedEmail)}
+              onSaveDraft={() => onSaveDraft(selectedEmail)}
+              mode={mode}
               onToast={onToast}
             />
           ) : (
@@ -393,7 +554,7 @@ function InboxPage({
           )}
         </div>
       </section>
-      <div className="inbox-footnote"><Sparkles size={14} /><span>Sample suggestions demonstrate the review flow. Connect an AI model before using real email.</span><span className="footnote-spacer" /><span>Sample data · no live sync</span></div>
+      <div className="inbox-footnote"><Sparkles size={14} /><span>{mode === "demo" ? "Sample suggestions demonstrate the review flow. Connect an AI model before using real email." : "AI triage is only a suggestion; verify its details before acting."}</span><span className="footnote-spacer" /><span>{mode === "demo" ? "Sample data · no live sync" : "Read-only Gmail · replies are never sent"}</span></div>
     </div>
   );
 }
@@ -404,6 +565,8 @@ function EmailDetail({
   onDraftChange,
   isReady,
   onMarkReady,
+  onSaveDraft,
+  mode,
   onToast,
 }: {
   email: DemoEmail;
@@ -411,6 +574,8 @@ function EmailDetail({
   onDraftChange: (value: string) => void;
   isReady: boolean;
   onMarkReady: () => void;
+  onSaveDraft: () => void;
+  mode: "demo" | "live";
   onToast: (message: string) => void;
 }) {
   return (
@@ -443,7 +608,7 @@ function EmailDetail({
         {email.privacy && <div className="privacy-note"><Shield size={15} /><span>{email.privacy}</span></div>}
         <div className="detail-divider" />
         <section className="ai-summary">
-          <div className="section-title-row"><div className="ai-icon"><Sparkles size={15} /></div><h3>Triage summary</h3><span className="ai-badge">SAMPLE</span></div>
+          <div className="section-title-row"><div className="ai-icon"><Sparkles size={15} /></div><h3>{mode === "demo" ? "Triage summary" : "AI triage"}</h3><span className="ai-badge">{mode === "demo" ? "SAMPLE" : "SUGGESTED"}</span></div>
           <p>{email.summary}</p>
           <div className="extracted-grid">
             {email.details.map((detail) => <div key={detail.label}><span>{detail.label}</span><strong>{detail.value}</strong></div>)}
@@ -451,15 +616,15 @@ function EmailDetail({
         </section>
         <div className="detail-divider" />
         <section className="reply-section">
-          <div className="section-title-row"><div className="reply-icon"><Mail size={15} /></div><h3>Suggested reply</h3><button className="rewrite-button" onClick={() => onToast("AI rewrite needs a configured model in the connected version.")}><Sparkles size={13} /> Rewrite</button></div>
+          <div className="section-title-row"><div className="reply-icon"><Mail size={15} /></div><h3>Suggested reply</h3><button className="rewrite-button" onClick={() => onToast("AI rewrite is not implemented yet. Edit the draft directly.")}><Sparkles size={13} /> Rewrite</button></div>
           <div className="reply-editor-wrap">
             <textarea aria-label="Edit suggested reply" value={draft} onChange={(event) => onDraftChange(event.target.value)} />
-            <div className="reply-editor-footer"><span><Sparkles size={12} /> Sample draft · Edit before use</span><button className="icon-button" aria-label="Attach file" onClick={() => onToast("Attachments are not available in the demo.")}><Paperclip size={15} /></button></div>
+            <div className="reply-editor-footer"><span><Sparkles size={12} />{mode === "demo" ? "Sample draft · Edit before use" : "AI draft · Edit before use"}</span><button className="icon-button" aria-label="Attach file" onClick={() => onToast("Attachments are not available yet.")}><Paperclip size={15} /></button></div>
           </div>
           {isReady && <div className="ready-notice"><Check size={15} /><span>Approved by a volunteer. This email has <strong>not</strong> been sent.</span></div>}
           <div className="reply-actions">
             <button className="button button-primary reply-approve" onClick={onMarkReady} disabled={isReady}><Check size={15} />{isReady ? "Approved" : "Approve draft"}</button>
-            <button className="button button-secondary" onClick={() => onToast("Reply saved as a draft.")}>Save draft</button>
+            <button className="button button-secondary" onClick={onSaveDraft}>Save draft</button>
           </div>
           <p className="no-send-note"><Shield size={12} /> Nothing is ever sent automatically.</p>
         </section>

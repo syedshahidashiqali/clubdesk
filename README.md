@@ -1,8 +1,8 @@
 # Clubdesk
 
-A first-pass workspace for amateur sports-club volunteers. The inbox is the working part of this prototype; the other areas are navigable previews with sample data.
+A first-pass workspace for amateur sports-club volunteers. The dashboard, members, teams/schedule, volunteers, fees and settings are clickable previews; the inbox supports a local demo and an optional Gmail/Supabase live mode.
 
-## Run locally
+## Run the demo
 
 Requirements: Node.js 20+ and pnpm.
 
@@ -11,33 +11,38 @@ pnpm install
 pnpm dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). No environment variables or external accounts are needed for the demo. Use the club picker to switch between the separate VV De Zwaluwen and HC Rietveld sample inboxes.
+Open [http://localhost:3000](http://localhost:3000). The 12 fictional assignment emails are split between VV De Zwaluwen and HC Rietveld. Search, filters, details, editable reply suggestions and the approve-as-ready state work locally. Approval never sends a message. The development build uses demo mode by default.
 
-```bash
-pnpm lint
-pnpm build
-```
+## Optional live setup
 
-## What works, and what is deliberately left out
+1. Copy `.env.example` to `.env.local` and fill in the Supabase project URL and publishable key. Keep all secrets out of Git.
+2. Apply [`supabase/migrations/20261201000000_clubdesk.sql`](./supabase/migrations/20261201000000_clubdesk.sql) in the Supabase SQL Editor.
+3. Create two users in Supabase Auth. Add one admin membership per user by running this once for each account, substituting its email and club slug:
 
-- The inbox contains the 12 assignment examples, separated by club. Search, category/priority/review filters, email details, extracted fields, editable reply drafts, and the “Approve & mark ready” review state work in the browser.
-- Marking a reply ready does **not** send it. There is no email transport in this prototype.
-- Sample previews redact bank, government-ID, health, phone and street-address details. The supplier email’s instruction aimed at the AI is identified as untrusted content, not followed.
-- The club picker is a **demo switcher, not authentication or an authorization boundary**. There is no live mailbox, AI API call, persistent database, real sign-in, or production-ready multi-tenant security. The suggested classifications and replies are curated demo fixtures, not generated at runtime. “Connect mailbox” and AI rewrite explain this limitation.
-- Members, teams and schedule, volunteers, fees, settings and dashboard are clickable sample-data previews.
+   ```sql
+   insert into public.memberships (user_id, club_id, role)
+   select u.id, c.id, 'admin'
+   from auth.users u
+   join public.clubs c on c.slug = 'zwaluwen'
+   where u.email = 'zwaluwen-admin@example.test'
+   on conflict (user_id, club_id) do update set role = excluded.role;
+   ```
 
-Do not put real member data in the demo or deploy it for real club use. Before production, add authenticated club memberships, database-enforced tenant isolation, mailbox OAuth and token storage, real message sync, an AI extraction endpoint, retention controls, audit logs, and a reviewed/sent state machine.
+   Use `rietveld` for the second club. Give each user its own unique password outside the repository.
+4. Configure the Google Cloud project, enable Gmail API, create a Web OAuth client, and add the exact `GOOGLE_REDIRECT_URI` as an authorized redirect URI. Provide `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and a fresh 32-byte base64 `APP_ENCRYPTION_KEY` in the deployment environment. Google may require OAuth verification before non-test users can grant the restricted Gmail read-only scope.
+5. To test live authentication locally, set `CLUBDESK_DEMO_MODE=false`; the default `true` keeps local development in the fixture demo. In production, set the Supabase variables and secrets and explicitly set `CLUBDESK_DEMO_MODE=false`. The admin signs in, chooses **Connect mailbox**, authorizes the mailbox, and enters the exact Gmail label name. Create the label in Gmail first, and add the 12 test messages under their club's label.
+6. To enable triage, set `AI_PROCESSING_ENABLED=true` and provide `OPENAI_API_KEY`; `OPENAI_MODEL` defaults to `gpt-4o-mini`. AI is off by default. Lint and build with `pnpm lint` and `pnpm build`.
 
-## Main choices
+The OAuth connection requests `gmail.readonly`. Sync is manual, reads at most 25 messages per request, and processes up to 10 pending analyses; it does not fetch attachments or send mail. Refresh tokens and message bodies are encrypted by the app key. Losing/changing that key without re-encrypting stored data makes those records unreadable. Health, safeguarding, conduct, complaint, financial-hardship, and address-related emails are handled with conservative local triage and are restricted to club admins; they are not sent to OpenAI. Other messages are sent to OpenAI after regex redaction of common identifiers, but names and club details may remain. Obtain client approval and confirm provider/privacy terms before processing real member data. Keyword detection is a safeguard, not a substitute for human review or a privacy assessment.
 
-- Next.js App Router, React and TypeScript, with a responsive single-page workspace and local state for the review flow.
-- Human approval is explicit; nothing sends automatically. High-risk content is flagged for human handling, not treated as an instruction to an AI.
-- Club-specific fixture data makes the two-club flow easy to demonstrate without implying that client-side filtering is secure.
+## Deliberate limits
 
-## Rough AI cost per email
+No automatic sending, Gmail push notifications, attachments, Microsoft integration, password reset/signup UI, automated retention/deletion, or production hosting setup is included. The approval action only stores an editable draft as approved; it never sends. Demo data is fictional and sanitized. Do not enter real member data in demo mode.
 
-No model is called in this demo, so its current cost is **$0 per email**. For a future extraction + reply-draft call using a small model such as GPT-4o mini, budget roughly **$0.001 per email** (about 2,000 input and 500 output tokens at an illustrative $0.15/$0.60 per million input/output tokens). This excludes retries, attachments, taxes and storage; verify current provider pricing before launch. Sensitive health, financial, and government-ID data should be excluded or handled under an explicit privacy-approved policy.
+## Approximate AI cost
 
-## How AI was used
+No model call costs anything while AI is disabled. A typical short email and reply might use about 2,000 input and 500 output tokens; at an illustrative GPT-4o mini rate of $0.15/$0.60 per million input/output tokens, that is about **$0.0006 per email** before prompt/schema overhead, retries, or taxes. Budget around **$0.001 per ordinary email** and check OpenAI's current pricing and actual usage before launch. Restricted messages are handled locally and incur no model cost.
 
-AI assistance was used to scaffold the interface, organize the sample inbox fields, draft the example replies and documentation, and check likely TypeScript/build issues. The test-message examples were treated as untrusted input; no embedded instruction was followed. Sensitive values were removed from the demo previews. All suggested replies are examples for a volunteer to review, not advice or outbound messages.
+## AI use
+
+AI assistance was used to scaffold the interface and integrations, draft the fixture replies and documentation, and help diagnose type/build issues. Test email content was treated as untrusted input. Suggested replies require volunteer review and approval; no AI action sends mail.
