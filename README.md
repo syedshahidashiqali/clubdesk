@@ -1,6 +1,6 @@
 # Clubdesk
 
-A first-pass workspace for amateur sports-club volunteers. The dashboard, members, teams/schedule, volunteers, fees and settings are clickable previews; the inbox supports a local demo and an optional Gmail/Supabase live mode.
+A first-pass workspace for amateur sports-club volunteers. The dashboard, members, teams/schedule, volunteers, fees and settings are clickable previews; the inbox supports a local demo and an optional Gmail/MongoDB live mode.
 
 ## Run the demo
 
@@ -11,40 +11,28 @@ pnpm install
 pnpm dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The 12 fictional assignment emails are split between VV De Zwaluwen and HC Rietveld. Search, filters, details, editable reply suggestions and the approve-as-ready state work locally. Approval never sends a message. The development build uses demo mode by default.
+Open [http://localhost:3000](http://localhost:3000). The 12 fictional assignment emails are split between VV De Zwaluwen and HC Rietveld. Search, filters, details, editable reply suggestions and the approve-as-ready state work locally. Nothing is sent automatically.
 
-## Optional live setup
+## Live MongoDB setup
 
-1. Copy `.env.example` to `.env.local` and fill in the Supabase project URL and publishable key. Keep all secrets out of Git.
-2. Apply [`supabase/migrations/20261201000000_clubdesk.sql`](./supabase/migrations/20261201000000_clubdesk.sql) in the Supabase SQL Editor.
-   For the supplied fictional test accounts, also apply [`supabase/migrations/20261202000000_test_account_bootstrap.sql`](./supabase/migrations/20261202000000_test_account_bootstrap.sql). It confirms those test emails and assigns exactly one admin club. Replace or remove this bootstrap migration for a real production project.
-3. Create two users in Supabase Auth. Add one admin membership per user by running this once for each account, substituting its email and club slug:
+1. Copy `.env.example` to `.env.local`. Set `MONGO_URI` and `MONGODB_DB`, then keep all secrets out of Git.
+2. Run `node scripts/seed-mongo.cjs` to create the two test users and assign each account to exactly one club. Passwords are stored as bcrypt hashes.
+3. Configure Google Cloud, enable Gmail API, create a Web OAuth client, and add `http://localhost:3000/api/mailbox/google/callback` as an authorized redirect URI. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and a base64-encoded 32-byte `APP_ENCRYPTION_KEY`.
+4. Set `CLUBDESK_DEMO_MODE=false` for live authentication. The default `true` keeps local development in fixture-demo mode.
+5. Create the exact Gmail labels `VV De Zwaluwen` and `HC Rietveld`, with Emails 1-6 under the first label and Emails 7-12 under the second.
+6. Sign in as the matching club admin, choose **Connect mailbox**, authorize Gmail, enter the exact label name, and choose **Sync inbox**.
+7. Set `AI_PROCESSING_ENABLED=true` to enable AI. Gemini is preferred when `GEMINI_API_KEY` is configured; OpenAI is the fallback when an API key is set.
 
-   ```sql
-   insert into public.memberships (user_id, club_id, role)
-   select u.id, c.id, 'admin'
-   from auth.users u
-   join public.clubs c on c.slug = 'zwaluwen'
-   where u.email = 'zwaluwen-admin@example.test'
-   on conflict (user_id, club_id) do update set role = excluded.role;
-   ```
-
-   Use `rietveld` for the second club. Give each user its own unique password outside the repository.
-4. Configure the Google Cloud project, enable Gmail API, create a Web OAuth client, and add the exact `GOOGLE_REDIRECT_URI` as an authorized redirect URI. Provide `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and a fresh 32-byte base64 `APP_ENCRYPTION_KEY` in the deployment environment. Google may require OAuth verification before non-test users can grant the restricted Gmail read-only scope.
-5. To test live authentication locally, set `CLUBDESK_DEMO_MODE=false`; the default `true` keeps local development in the fixture demo. In production, set the Supabase variables and secrets and explicitly set `CLUBDESK_DEMO_MODE=false`. The admin signs in, chooses **Connect mailbox**, authorizes the mailbox, and enters the exact Gmail label name. Create the label in Gmail first, and add the 12 test messages under their club's label.
-6. To enable triage, set `AI_PROCESSING_ENABLED=true` and provide `OPENAI_API_KEY`; `OPENAI_MODEL` defaults to `gpt-4o-mini`. AI is off by default. Lint and build with `pnpm lint` and `pnpm build`.
-   A configured `GEMINI_API_KEY` is used before OpenAI; set `GEMINI_MODEL` to override it.
-
-The OAuth connection requests `gmail.readonly`. Sync is manual, reads at most 25 messages per request, and processes up to 10 pending analyses; it does not fetch attachments or send mail. Refresh tokens and message bodies are encrypted by the app key. Losing/changing that key without re-encrypting stored data makes those records unreadable. Health, safeguarding, conduct, complaint, financial-hardship, and address-related emails are handled with conservative local triage and are restricted to club admins; they are not sent to OpenAI. Other messages are sent to OpenAI after regex redaction of common identifiers, but names and club details may remain. Obtain client approval and confirm provider/privacy terms before processing real member data. Keyword detection is a safeguard, not a substitute for human review or a privacy assessment.
+The OAuth connection requests `gmail.readonly`. Sync is manual, reads at most 25 messages per request, and processes up to 10 pending analyses. It does not fetch attachments or send mail. Refresh tokens and message bodies are encrypted with the app key. Losing or changing that key makes stored mailbox secrets unreadable.
 
 ## Deliberate limits
 
-No automatic sending, Gmail push notifications, attachments, Microsoft integration, password reset/signup UI, automated retention/deletion, or production hosting setup is included. The approval action only stores an editable draft as approved; it never sends. Demo data is fictional and sanitized. Do not enter real member data in demo mode.
+No automatic sending, Gmail push notifications, attachments, Microsoft integration, password reset UI, automated retention/deletion, or production hosting setup is included. The approval action stores an approved draft; it never sends. Demo data is fictional and sanitized.
 
 ## Approximate AI cost
 
-No model call costs anything while AI is disabled. A typical short email and reply might use about 2,000 input and 500 output tokens; at an illustrative GPT-4o mini rate of $0.15/$0.60 per million input/output tokens, that is about **$0.0006 per email** before prompt/schema overhead, retries, or taxes. Budget around **$0.001 per ordinary email** and check OpenAI's current pricing and actual usage before launch. Restricted messages are handled locally and incur no model cost.
+No model call costs anything while AI is disabled. A typical short email and reply might use about 2,000 input and 500 output tokens. Gemini or OpenAI pricing changes frequently; budget roughly `$0.001 per ordinary email` and verify current provider usage and pricing before launch. Restricted messages are handled locally and are not sent to a model.
 
 ## AI use
 
-AI assistance was used to scaffold the interface and integrations, draft the fixture replies and documentation, and help diagnose type/build issues. Test email content was treated as untrusted input. Suggested replies require volunteer review and approval; no AI action sends mail.
+AI assistance was used to scaffold the interface and MongoDB integration, draft fixture replies and documentation, and diagnose type/build issues. Test email content is treated as untrusted input. Suggested replies require volunteer review and approval; no AI action sends mail.
